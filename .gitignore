@@ -43,6 +43,7 @@
 .cproject
 language.settings.xml
 *.launch
+.ccls-cache
 
 # ignore contents of build directory
 build/*.bin
