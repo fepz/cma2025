@@ -21,7 +21,6 @@ ifeq ($(UNIQUE_BUILD_NAME), y)
 else
 	APP_NAME=$(APP)
 endif
-DEBUG=1
 
 ############################################################################### 
 #
@@ -67,6 +66,7 @@ INCLUDE_PATHS += -I./libs/FreeRTOS/include
 INCLUDE_PATHS += -I./libs/FreeRTOS/portable/ARM_CM3
 INCLUDE_PATHS += -I./libs/Tracealyzer/config
 INCLUDE_PATHS += -I./libs/Tracealyzer/include
+INCLUDE_PATHS += -I./libs/slack
 
 ###############################################################################
 #
@@ -146,7 +146,7 @@ clean:
 
 $(BUILD_DIR)/$(APP_NAME).elf: $(OBJECTS)
 	+@echo "Linking: $@"
-	@$(LD) $(LD_FLAGS) -T$(LINKER_SCRIPT) $(LIBRARY_PATHS) -o $@ $^ $(LIBRARIES) $(WRAP)
+	@$(LD) $(LD_FLAGS) -T$(LINKER_SCRIPT) $(LIBRARY_PATHS) -o $@ $^ $(LIBRARIES)
 
 $(BUILD_DIR)/$(APP_NAME).bin: $(BUILD_DIR)/$(APP_NAME).elf
 	+@echo "Binary: $@"

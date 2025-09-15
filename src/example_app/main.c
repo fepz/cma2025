@@ -11,6 +11,8 @@
 /* FreeRTOS */
 #include "FreeRTOS.h"
 #include "task.h"
+#include "semphr.h"
+#include "slack.h"
 
 /* Standard includes. */
 #include <stdio.h>
@@ -46,12 +48,16 @@
 #define TASK1_PERIOD 	3000
 #define TASK2_PERIOD 	4000
 #define TASK3_PERIOD 	6000
+#define TASK4_PERIOD 	12000
 
 /* Tasks WCETs. */
-#define TASK1_WCET		1000
-#define TASK2_WCET		1000
-#define TASK3_WCET		1000
+#define TASK1_WCET		990
+#define TASK2_WCET		990
+#define TASK3_WCET		990
+#define TASK4_WCET		990
+    
 
+#define MUTEX_TIMEOUT 10
 /*-----------------------------------------------------------*/
 
 /*
@@ -95,6 +101,12 @@ typedef struct xTaskStruct xTask;
 xTask task1 = { TASK1_WCET, TASK1_PERIOD };
 xTask task2 = { TASK2_WCET, TASK2_PERIOD };
 xTask task3 = { TASK3_WCET, TASK3_PERIOD };
+xTask task4 = { TASK4_WCET, TASK4_PERIOD };
+
+// tick, task id, system available slack, 4 periodic tasks slacks
+static int32_t slackArray[ 7 ];
+
+static SemaphoreHandle_t xMutex = NULL;
 
 /*************************************************************************
  * Main
@@ -125,10 +137,24 @@ int main( void )
     /* Print "Start!" to the UART. */
     prvPrintString("Start!\n\r");
 
+    // Create the mutex.
+    xMutex = xSemaphoreCreateMutex();
+
+    TaskHandle_t htask1;
+    TaskHandle_t htask2;
+    TaskHandle_t htask3;
+    TaskHandle_t htask4;
+
     /* Creates the periodic tasks. */
-    xTaskCreate( prvTask, "T1", configMINIMAL_STACK_SIZE + 50, (void*) &task1, configMAX_PRIORITIES - 1, NULL );
-    xTaskCreate( prvTask, "T2", configMINIMAL_STACK_SIZE + 50, (void*) &task2, configMAX_PRIORITIES - 2, NULL );
-    xTaskCreate( prvTask, "T3", configMINIMAL_STACK_SIZE + 50, (void*) &task3, configMAX_PRIORITIES - 3, NULL );
+    xTaskCreate( prvTask, "T1", configMINIMAL_STACK_SIZE + 50, (void*) &task1, configMAX_PRIORITIES - 1, &htask1);
+    xTaskCreate( prvTask, "T2", configMINIMAL_STACK_SIZE + 50, (void*) &task2, configMAX_PRIORITIES - 2, &htask2);
+    xTaskCreate( prvTask, "T3", configMINIMAL_STACK_SIZE + 50, (void*) &task3, configMAX_PRIORITIES - 3, &htask3);
+    xTaskCreate( prvTask, "T4", configMINIMAL_STACK_SIZE + 50, (void*) &task4, configMAX_PRIORITIES - 4, &htask4);
+
+    vSlackSetTaskParams( htask1, PERIODIC_TASK, TASK1_PERIOD,  TASK1_PERIOD, TASK1_WCET, 1 );
+    vSlackSetTaskParams( htask2, PERIODIC_TASK, TASK2_PERIOD,  TASK2_PERIOD, TASK2_WCET, 2 );
+    vSlackSetTaskParams( htask3, PERIODIC_TASK, TASK3_PERIOD,  TASK3_PERIOD, TASK3_WCET, 3 );
+    vSlackSetTaskParams( htask4, PERIODIC_TASK, TASK4_PERIOD,  TASK4_PERIOD, TASK4_WCET, 4 );
 
     vTraceEnable( TRC_START );
 
@@ -170,6 +196,17 @@ static void prvPrintString( const char * pcString )
 }
 /*-----------------------------------------------------------*/
 
+static void vPrintSlacks( char *buf, char s, int32_t * slackArray, TickType_t xCur )
+{
+    sprintf(buf, "%s\t%c\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n\r",
+            pcTaskGetTaskName(NULL), s,
+            (int) slackArray[0], (int) slackArray[2], (int) slackArray[3],
+            (int) slackArray[4], (int) slackArray[5], (int) slackArray[6],
+            (int) xCur);
+    prvPrintString( buf );
+}
+/*-----------------------------------------------------------*/
+
 static void vBusyWait( TickType_t ticks )
 {
     TickType_t elapsedTicks = 0;
@@ -188,23 +225,54 @@ void prvTask( void *pvParameters )
 {
 	char cMessage[ mainMAX_MSG_LEN ];
 	unsigned int uxReleaseCount = 0;
-	TickType_t pxPreviousWakeTime = 0;
 	xTask *task = (xTask*) pvParameters;
+    
+    SsTCB_t *pxTaskSsTCB = pvSlackGetTaskSsTCB( NULL );
 
 	for( ;; )
 	{
-        sprintf( cMessage, "%s - %u\n\r", pcTaskGetTaskName( NULL ), uxReleaseCount );
-
-        prvPrintString( cMessage );
+        if ( xSemaphoreTake( xMutex, MUTEX_TIMEOUT ) )
+        {
+            vTasksGetSlacks( slackArray );
+            vPrintSlacks( cMessage, 'S', slackArray, pxTaskSsTCB->xCur );
+            xSemaphoreGive( xMutex );
+        }
 
         vBusyWait( task->wcet );
 
-		vTaskDelayUntil( &pxPreviousWakeTime, task->period );
+        if ( xSemaphoreTake( xMutex, MUTEX_TIMEOUT ) )
+        {
+            vTasksGetSlacks( slackArray );
+            vPrintSlacks( cMessage, 'E', slackArray, pxTaskSsTCB->xCur );
+            xSemaphoreGive( xMutex );
+        }
+
+        do_slack();
+
+		vTaskDelayUntil( &pxTaskSsTCB->xPreviousWakeTime, task->period );
 
 		uxReleaseCount += 1;
 	}
 
 	vTaskDelete( NULL );
+}
+/*-----------------------------------------------------------*/
+
+void vApplicationDeadlineMissedHook( char *pcTaskName, const SsTCB_t *xSsTCB,
+        TickType_t xTickCount )
+{
+    taskDISABLE_INTERRUPTS();
+    char cMessage[ mainMAX_MSG_LEN ];
+    sprintf(cMessage, "\n\r%s: missed deadline at %d\n\r", pcTaskName, (int) xTickCount);
+    prvPrintString( cMessage );
+    for (;; ) {}
+}
+/*-----------------------------------------------------------*/
+
+void vApplicationNotSchedulable( void )
+{
+    taskDISABLE_INTERRUPTS();
+    for (;; ) {}
 }
 /*-----------------------------------------------------------*/
 
@@ -222,6 +290,7 @@ void vAssertCalled( const char *pcFile, uint32_t ulLine )
         }
     }
 }
+/*-----------------------------------------------------------*/
 
 char* _sbrk_r (struct _reent *r, int incr)
 {
@@ -234,8 +303,15 @@ char* _sbrk_r (struct _reent *r, int incr)
 
     return NULL;
 }
+/*-----------------------------------------------------------*/
 
 int __error__(char *pcFilename, unsigned long ulLine) {
     return 0;
 }
+/*-----------------------------------------------------------*/
 
+void vApplicationTickHook(void)
+{
+    slack_tick_hook();
+}
+/*-----------------------------------------------------------*/
